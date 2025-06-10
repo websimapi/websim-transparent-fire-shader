@@ -1,0 +1,22 @@
+body {
+    margin: 0;
+    overflow: hidden; /* Prevent scrollbars */
+    background-color: #333; /* Example background behind the fire */
+}
+
+.fire-container {
+    position: fixed; /* Position relative to the viewport */
+    bottom: 0;
+    left: 0;
+    width: 100%;
+    height: 50vh; /* Cover the bottom half of the viewport */
+    /* pointer-events: none; /* Allows clicks to pass through the fire canvas */ */
+    z-index: -1; /* Place behind other content if any */
+}
+
+.fire-container canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+}
+
