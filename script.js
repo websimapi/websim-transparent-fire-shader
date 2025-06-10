@@ -8,7 +8,7 @@ const fireShaderVertex = `
     }
 `;
 
-// Modified fragment shader to output alpha
+// Modified fragment shader for a more "HD" look
 const fireShaderFragment = `
     precision highp float;
     uniform float time;
@@ -16,6 +16,7 @@ const fireShaderFragment = `
     varying vec2 vUv;
 
     // Simplex noise implementation (simplified for fire effect)
+    // https://gist.github.com/patriciogonzalezvivo/670c24e1692dfbced674
     vec3 mod289(vec3 x) { return x - floor(x * (1.0 / 289.0)) * 289.0; }
     vec4 mod289(vec4 x) { return x - floor(x * (1.0 / 289.0)) * 289.0; }
     vec4 permute(vec4 x) { return mod289(((x*34.0)+1.0)*x); }
@@ -80,46 +81,54 @@ const fireShaderFragment = `
         uv.y = 1.0 - uv.y; // Flip Y for proper fire direction
 
         // Animate fire with movement
-        float speed = 0.5;
-        float scale = 5.0;
+        float speed = 0.4; // Slightly slower speed
+        float scale = 4.0; // Slightly larger scale
         float timeFactor = time * speed;
 
-        // Create noise patterns for fire
+        // Create multiple noise patterns for added detail (Octaves)
         vec3 p = vec3(uv * scale, timeFactor);
         float noise1 = snoise(p);
-        float noise2 = snoise(p * 1.3 + vec3(0.0, -timeFactor * 0.7, 0.0));
-        float noise3 = snoise(p * 2.1 + vec3(0.0, -timeFactor * 0.5, 0.0));
+        float noise2 = snoise(p * 2.0 + vec3(0.0, -timeFactor * 0.8, 0.0)) * 0.5; // Higher freq, faster scroll
+        float noise3 = snoise(p * 4.0 + vec3(0.0, -timeFactor * 0.6, 0.0)) * 0.25; // Even higher freq
+        float noise4 = snoise(p * 8.0 + vec3(0.0, -timeFactor * 0.4, 0.0)) * 0.125; // Highest freq
 
-        // Combine noises
-        float combinedNoise = (noise1 + noise2 * 0.5 + noise3 * 0.25) * 0.8;
+        // Combine noises (Weighted sum of octaves)
+        float combinedNoise = noise1 + noise2 + noise3 + noise4;
 
-        // Create fire shape
-        float fire = smoothstep(0.3, 0.8, uv.y + combinedNoise * 0.3);
-        fire = pow(fire, 2.0);
+        // Refine fire shape based on noise and Y position
+        // Use a power function and smoothstep for better shape control
+        float fire = pow(uv.y + combinedNoise * 0.4, 2.0); // Emphasize lower part, influence from noise
+        fire = smoothstep(0.1, 1.0, fire); // Use a wider smoothstep range
 
-        // Create color gradient
+        // More detailed color gradient with additional stops
         vec3 color = mix(
-            vec3(0.1, 0.1, 0.1),
+            vec3(0.05, 0.05, 0.05), // Near black base
             mix(
-                vec3(1.0, 0.5, 0.1),
+                vec3(0.8, 0.3, 0.0), // Dark Orange
                 mix(
-                    vec3(1.0, 0.9, 0.1),
-                    vec3(1.0, 0.9, 0.7),
-                    fire * 1.5
+                    vec3(1.0, 0.7, 0.1), // Bright Orange/Yellow
+                    vec3(1.0, 0.9, 0.5), // Pale Yellow
+                    smoothstep(0.6, 1.0, fire) // Mix pale yellow at higher fire intensity
                 ),
-                fire
+                smoothstep(0.3, 0.8, fire) // Mix bright orange/yellow earlier
             ),
-            fire
+            smoothstep(0.1, 0.5, fire) // Start mixing colors from the base
         );
 
-        // Add ember highlights
-        float ember = pow(snoise(p * 5.0 + vec3(0.0, -timeFactor * 2.0, 0.0)), 4.0);
-        color += ember * 0.5;
 
-        // Use the fire intensity as alpha
-        // Clamp fire intensity to [0, 1] range for alpha
-        float alpha = clamp(fire * 1.2, 0.0, 1.0); // Adjust multiplier for desired transparency
-        
+        // Add more refined ember/sparkle highlights
+        float ember = pow(snoise(p * 6.0 + vec3(0.0, -timeFactor * 3.0, 0.0)), 6.0) * smoothstep(0.1, 0.5, uv.y); // Higher power for sharper sparks, limit to lower Y
+        ember += pow(snoise(p * 12.0 + vec3(0.0, -timeFactor * 5.0, 0.0)), 8.0) * smoothstep(0.0, 0.3, uv.y); // Even finer sparks
+
+        color = mix(color, vec3(1.0, 1.0, 0.9), ember * 0.8); // Mix white-ish color for embers
+
+
+        // Use the fire intensity and add fading towards the top for alpha
+        // Use a curve for alpha for a softer falloff
+        float alpha = fire * smoothstep(1.0, 0.5, uv.y); // Fade alpha as we go up
+        alpha = clamp(alpha * 1.5, 0.0, 1.0); // Adjust overall alpha intensity and clamp
+
+
         // Output color with calculated alpha
         gl_FragColor = vec4(color, alpha);
     }
@@ -144,6 +153,7 @@ class FireShader {
 
     initWebGL() {
         try {
+            // Request WebGL context with alpha: true
             this.gl = this.canvas.getContext('webgl', { alpha: true }) || this.canvas.getContext('experimental-webgl', { alpha: true });
             if (!this.gl) {
                 console.error("WebGL not supported");
@@ -165,6 +175,8 @@ class FireShader {
 
             if (!this.gl.getProgramParameter(this.program, this.gl.LINK_STATUS)) {
                 console.error("Shader program failed to link:", this.gl.getProgramInfoLog(this.program));
+                console.error("Vertex Shader Info Log:", this.gl.getShaderInfoLog(vertexShader));
+                console.error("Fragment Shader Info Log:", this.gl.getShaderInfoLog(fragmentShader));
                 // Cleanup
                 this.gl.deleteProgram(this.program);
                 this.gl.deleteShader(vertexShader);
@@ -175,16 +187,21 @@ class FireShader {
 
             // Enable blending for transparency
             this.gl.enable(this.gl.BLEND);
+            // Use standard alpha blending (Src Alpha, One Minus Src Alpha)
             this.gl.blendFunc(this.gl.SRC_ALPHA, this.gl.ONE_MINUS_SRC_ALPHA);
+            // Optional: Additive blending for brighter fire (can experiment)
+            // this.gl.blendFunc(this.gl.SRC_ALPHA, this.gl.ONE);
+
 
             this.positionAttributeLocation = this.gl.getAttribLocation(this.program, "position");
             this.timeUniformLocation = this.gl.getUniformLocation(this.program, "time");
             this.resolutionUniformLocation = this.gl.getUniformLocation(this.program, "resolution");
 
+            // Create a buffer for the square vertices
             const positionBuffer = this.gl.createBuffer();
             this.gl.bindBuffer(this.gl.ARRAY_BUFFER, positionBuffer);
 
-            // Vertices for a square that covers the whole canvas
+            // Vertices for a square that covers the whole canvas (-1 to +1 in clip space)
             const positions = [
                 -1, -1,
                  1, -1,
@@ -215,40 +232,69 @@ class FireShader {
     }
 
     onResize() {
+        if (!this.canvas) return;
+
         const width = this.container.clientWidth;
         const height = this.container.clientHeight;
 
         if (this.canvas.width !== width || this.canvas.height !== height) {
             this.canvas.width = width;
             this.canvas.height = height;
+
+            // Update viewport and resolution uniform on resize
+            if (this.initialized && this.gl && this.program) {
+                 this.gl.viewport(0, 0, this.canvas.width, this.canvas.height);
+                 this.gl.useProgram(this.program);
+                 this.gl.uniform2f(this.resolutionUniformLocation, this.canvas.width, this.canvas.height);
+            }
         }
     }
 
     render(timestamp = 0) {
+        // Check initialization status before proceeding
         if (!this.initialized || !this.gl || !this.program) {
-             // Re-check initialization status
+             // If not initialized, do not request next frame
+             console.error("Render called but not initialized.");
              return;
         }
 
         this.time = timestamp / 1000;
 
+        // Ensure viewport is correct (redundant if handled by resize, but safe)
         this.gl.viewport(0, 0, this.canvas.width, this.canvas.height);
+
         // Clear with a fully transparent color
         this.gl.clearColor(0, 0, 0, 0);
         this.gl.clear(this.gl.COLOR_BUFFER_BIT);
 
         this.gl.useProgram(this.program);
 
+        // Bind the position buffer and set up the attribute pointer
+        // We don't need to re-create the buffer or bind buffer data on every frame
+        // Just need to tell WebGL how to interpret the data in the currently bound buffer
         this.gl.enableVertexAttribArray(this.positionAttributeLocation);
-        this.gl.bindBuffer(this.gl.ARRAY_BUFFER, this.gl.getParameter(this.gl.ARRAY_BUFFER_BINDING)); // Re-bind the position buffer
+        // The buffer containing positions [-1, -1, 1, -1, -1, 1, 1, 1]
+        // should still be bound from initWebGL or the last render call
+        // Re-binding is safer if other things were drawn
+        const positionBuffer = this.gl.getParameter(this.gl.ARRAY_BUFFER_BINDING);
+        if (!positionBuffer) { // Should not happen if initWebGL was successful
+             console.error("Position buffer not bound.");
+             this.initialized = false; // Stop rendering
+             return;
+        }
+        this.gl.bindBuffer(this.gl.ARRAY_BUFFER, positionBuffer);
         this.gl.vertexAttribPointer(this.positionAttributeLocation, 2, this.gl.FLOAT, false, 0, 0);
 
+        // Update uniforms
         this.gl.uniform1f(this.timeUniformLocation, this.time);
+        // Resolution uniform is updated in onResize, but updating here too is fine
         this.gl.uniform2f(this.resolutionUniformLocation, this.canvas.width, this.canvas.height);
 
+
+        // Draw the square (two triangles forming a strip)
         this.gl.drawArrays(this.gl.TRIANGLE_STRIP, 0, 4);
 
-        // Only request the next frame if initialized
+        // Request the next frame if initialized
         if (this.initialized) {
              requestAnimationFrame(this.render.bind(this));
         }
@@ -270,4 +316,3 @@ document.addEventListener('DOMContentLoaded', () => {
         console.error("Fire container element not found!");
     }
 });
-
